@@ -1,10 +1,36 @@
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from urllib.error import HTTPError, URLError
 
 import streamlit as st
 
 from app import APP_TITLE, build_args, clean_pdf_with_progress, result_file_stem
+
+
+def error_message(exc):
+    # Only show known failure categories, never API response bodies or paths.
+    cause = exc.__cause__ or exc
+    if isinstance(cause, HTTPError):
+        hint = {
+            400: "요청 형식과 DEEPSEEK_MODEL 설정을 확인하세요.",
+            401: "인증 실패. Streamlit Secrets의 DEEPSEEK_API_KEY를 확인하세요.",
+            402: "DeepSeek 계정의 API 잔액이 부족합니다.",
+            403: "접근이 거부됐습니다. API 사용 권한을 확인하세요.",
+            404: "API 주소와 DEEPSEEK_MODEL 설정을 확인하세요.",
+            422: "요청 매개변수와 모델 설정을 확인하세요.",
+            429: "요청 한도에 도달했습니다. 잠시 후 다시 시도하세요.",
+            500: "서버 오류입니다. 잠시 후 다시 시도하세요.",
+            503: "서버가 혼잡합니다. 잠시 후 다시 시도하세요.",
+        }.get(cause.code, "API 요청이 실패했습니다.")
+        return f"DeepSeek HTTP {cause.code} · {hint}"
+    if isinstance(cause, (URLError, ConnectionError, TimeoutError)):
+        return "DeepSeek 연결에 실패했습니다. 잠시 후 다시 시도하세요."
+    if isinstance(exc, RuntimeError) and str(exc).startswith("DeepSeek 응답이 길이 제한"):
+        return "DeepSeek 응답이 길이 제한으로 잘렸습니다. 원문만 추출해 해당 구간을 확인하세요."
+    if isinstance(exc, ValueError) and str(exc) == "검수 구간 없음":
+        return "보장내용이나 보험금 지급관련 유의사항을 찾지 못했습니다."
+    return f"처리 실패 ({type(exc).__name__}). PDF와 서버 설정을 확인하세요."
 
 
 def process_upload(upload, api_key, raw_only):
@@ -31,7 +57,7 @@ def main():
     st.set_page_config(page_title=APP_TITLE, layout="centered")
     st.title("보험 제안서·설명서 검수")
     st.caption("비식별 테스트용 · PDF는 서버에 업로드되며 AI 정리 시 추출 문구가 DeepSeek로 전송됩니다.")
-    api_key = os.getenv("DEEPSEEK_API_KEY")
+    api_key = os.getenv("DEEPSEEK_API_KEY", "").strip()
     raw_only = st.toggle("원문만 추출", value=not api_key, disabled=not api_key)
     uploads = st.file_uploader("제안서·설명서 PDF", type="pdf", accept_multiple_files=True)
     if st.button("검수 파일 만들기", type="primary", disabled=not uploads):
@@ -42,9 +68,9 @@ def main():
             try:
                 results.append(process_upload(upload, api_key, raw_only))
             except Exception as exc:
-                # Server paths and API error bodies must stay out of the browser.
-                results.append((upload.name, [], {}))
-                st.error(f"처리 실패 ({type(exc).__name__}). PDF와 서버 설정을 확인하세요.")
+                message = error_message(exc)
+                results.append((upload.name, [message], {}))
+                st.error(message)
 
     results = st.session_state.get("results", [])
     if results:
@@ -55,7 +81,8 @@ def main():
     for index, (name, warnings, files) in enumerate(results):
         st.text(name)
         if not files:
-            st.error("생성된 파일이 없습니다.")
+            st.error(warnings[0] if warnings else "생성된 파일이 없습니다.")
+            continue
         for warning in warnings:
             st.warning(warning)
         for number, (filename, data) in enumerate(files.items()):
