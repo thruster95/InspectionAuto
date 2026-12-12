@@ -209,7 +209,6 @@ def clean_pdf_with_progress(
         "raw": raw_path,
         "payment_note_raw": payment_note_raw_path,
         "cleaned": None,
-        "warnings": [],
         "chunks": 0,
     }
 
@@ -228,7 +227,6 @@ def clean_pdf_with_progress(
         section_pages: list,
         prompt_builder,
         prefix: str,
-        required_markers: tuple[str, ...],
     ) -> None:
         nonlocal total_chunks
         raw_chunks = cleaner.split_for_ai(section_pages, args.max_chars)
@@ -247,9 +245,6 @@ def clean_pdf_with_progress(
                     text=f"{pdf_path.name} {section_name} 기존 청크 사용 {index}/{len(raw_chunks)}",
                 )
                 cached_cleaned = cleaned_chunk_path.read_text(encoding="utf-8").strip()
-                warning = cleaner.validate_required_markers(chunk, cached_cleaned, required_markers, section_name)
-                if warning:
-                    result["warnings"].append(f"{section_name} 청크 {index}: {warning}")
                 ai_outputs.append(cached_cleaned)
                 continue
 
@@ -257,19 +252,13 @@ def clean_pdf_with_progress(
                 (index - 1) / len(raw_chunks),
                 text=f"{pdf_path.name} {section_name} DeepSeek 정리 중 {index}/{len(raw_chunks)}",
             )
-            cleaned = cleaner.call_deepseek_validated(
-                chunk,
-                prompt_builder,
+            cleaned = cleaner.call_deepseek_with_retry(
+                prompt_builder(chunk),
                 api_key,
                 args.model,
                 args.timeout,
                 args.retries,
-                required_markers,
-                section_name,
             )
-            warning = cleaner.validate_required_markers(chunk, cleaned, required_markers, section_name)
-            if warning:
-                result["warnings"].append(f"{section_name} 청크 {index}: {warning}")
             ai_outputs.append(cleaned)
             cleaner.write_text(cleaned_chunk_path, cleaned + "\n")
             chunk_progress.progress(
@@ -278,13 +267,12 @@ def clean_pdf_with_progress(
             )
         total_chunks += len(raw_chunks)
 
-    process_chunks("보장내용", pages, cleaner.build_prompt, "coverage", ("※",))
+    process_chunks("보장내용", pages, cleaner.build_prompt, "coverage")
     process_chunks(
         "보험금 지급관련 유의사항",
         payment_note_pages,
         cleaner.build_payment_note_prompt,
         "payment_note",
-        ("※",),
     )
 
     final_text = add_section_spacing(group_payment_notes(cleaner.remove_page_markers("\n\n".join(ai_outputs).strip() + "\n")))
@@ -295,10 +283,6 @@ def clean_pdf_with_progress(
     cleaner.write_text(csv_path, markdown_to_csv_text(final_text))
     result["cleaned"] = cleaned_path
     result["csv"] = csv_path
-    if result["warnings"]:
-        warnings_path = output_dir / "marker_warnings.md"
-        cleaner.write_text(warnings_path, "\n".join(f"- {warning}" for warning in result["warnings"]) + "\n")
-        result["warnings_path"] = warnings_path
     result["chunks"] = total_chunks
     return result
 
@@ -310,18 +294,12 @@ def render_result(result: dict[str, object]) -> None:
     payment_note_raw_path = result.get("payment_note_raw")
     cleaned_path = result["cleaned"]
     csv_path = result.get("csv")
-    warnings = result.get("warnings") or []
-    warnings_path = result.get("warnings_path")
 
     with st.expander(f"{pdf_name} 결과", expanded=True):
         st.write(f"출력 폴더: `{output_dir}`")
         st.write(f"보장내용 페이지: `{result['pages']}`")
         st.write(f"보험금 지급관련 유의사항 페이지: `{result['payment_note_pages']}`")
         st.write(f"청크: `{result['chunks']}`")
-        if warnings:
-            st.warning("일부 `※` 표식 개수가 원문과 다를 수 있습니다. 결과는 생성했으니 해당 구간만 눈으로 확인하세요.")
-            for warning in warnings:
-                st.write(f"- {warning}")
 
         raw_text = raw_path.read_text(encoding="utf-8")
         st.download_button(
@@ -358,14 +336,6 @@ def render_result(result: dict[str, object]) -> None:
                 file_name=f"{result_file_stem(str(pdf_name))}.csv",
                 mime="text/csv",
             )
-            if warnings_path:
-                warnings_text = Path(warnings_path).read_text(encoding="utf-8")
-                st.download_button(
-                    "검토 표시 다운로드",
-                    warnings_text,
-                    file_name=f"{result_file_stem(str(pdf_name))}_marker_warnings.md",
-                    mime="text/markdown",
-                )
 
 
 def main() -> None:
