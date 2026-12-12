@@ -5,7 +5,10 @@ from urllib.error import HTTPError, URLError
 
 import streamlit as st
 
+from ai_proposal_cleaner import call_deepseek
 from app import APP_TITLE, build_args, clean_pdf_with_progress, result_file_stem
+
+MODEL = os.getenv("DEEPSEEK_MODEL", "deepseek-flash").strip()
 
 
 def error_message(exc):
@@ -30,11 +33,15 @@ def error_message(exc):
         return "DeepSeek 응답이 길이 제한으로 잘렸습니다. 원문만 추출해 해당 구간을 확인하세요."
     if isinstance(exc, ValueError) and str(exc) == "검수 구간 없음":
         return "보장내용이나 보험금 지급관련 유의사항을 찾지 못했습니다."
-    return f"처리 실패 ({type(exc).__name__}). PDF와 서버 설정을 확인하세요."
+    frame = exc.__traceback__
+    while frame and frame.tb_next:
+        frame = frame.tb_next
+    location = f"{Path(frame.tb_frame.f_code.co_filename).stem}-{frame.tb_lineno}" if frame else "unknown"
+    return f"처리 실패 · 진단 코드 {type(exc).__name__}/{location}"
 
 
 def process_upload(upload, api_key, raw_only):
-    args = build_args(raw_only, 5000, 120, 5, True, os.getenv("DEEPSEEK_MODEL", "deepseek-flash"))
+    args = build_args(raw_only, 5000, 120, 5, True, MODEL)
     with TemporaryDirectory() as directory:
         root = Path(directory)
         pdf = root / "source.pdf"
@@ -58,6 +65,18 @@ def main():
     st.title("보험 제안서·설명서 검수")
     st.caption("비식별 테스트용 · PDF는 서버에 업로드되며 AI 정리 시 추출 문구가 DeepSeek로 전송됩니다.")
     api_key = os.getenv("DEEPSEEK_API_KEY", "").strip()
+    if not api_key:
+        st.warning("DeepSeek 키가 설정되지 않아 원문 추출만 가능합니다.")
+    elif st.button("DeepSeek 연결 확인", help="PDF 없이 짧은 테스트 요청을 1회 전송합니다. API 비용이 발생할 수 있습니다."):
+        try:
+            reply = call_deepseek([{"role": "user", "content": "Reply only with OK."}], api_key, MODEL, 30)
+        except Exception as exc:
+            st.error(error_message(exc))
+        else:
+            if reply:
+                st.success("DeepSeek 테스트 응답을 받았습니다.")
+            else:
+                st.warning("DeepSeek 응답이 비어 있습니다.")
     raw_only = st.toggle("원문만 추출", value=not api_key, disabled=not api_key)
     uploads = st.file_uploader("제안서·설명서 PDF", type="pdf", accept_multiple_files=True)
     if st.button("검수 파일 만들기", type="primary", disabled=not uploads):
@@ -88,6 +107,7 @@ def main():
         for number, (filename, data) in enumerate(files.items()):
             mime = "text/csv" if filename.endswith(".csv") else "text/markdown"
             st.download_button(filename, data, filename, mime, key=f"download_{index}_{number}")
+    st.caption("웹앱 v1.2")
 
 
 if __name__ == "__main__":
