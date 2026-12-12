@@ -174,6 +174,8 @@ def markdown_to_csv_text(markdown_text: str) -> str:
             in_payment_note_block = False
         elif in_payment_note_block:
             line_type = "보험금지급유의사항"
+        if line_type in {"특약", "보장내용", "주석", "보험금지급유의사항"}:
+            text = text.removeprefix(f"[{line_type}]").lstrip()
         writer.writerow([line_type, text])
     return "\ufeff" + output.getvalue()
 
