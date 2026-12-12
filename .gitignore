@@ -1,0 +1,16 @@
+.venv/
+outputs/
+__pycache__/
+*.pyc
+.env
+.env.*
+.streamlit/secrets.toml
+input/
+dist/
+build/
+*.spec
+*.zip
+*.pdf
+*.PDF
+*.csv
+.DS_Store
