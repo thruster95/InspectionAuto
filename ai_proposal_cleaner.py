@@ -340,6 +340,9 @@ def call_deepseek(messages: list[dict[str, str]], api_key: str, model: str, time
         "max_tokens": 8000,
         "stream": False,
     }
+    if model == "deepseek-flash":
+        payload["thinking"] = {"type": "disabled"}
+        payload["max_tokens"] = 16000
     request = urllib.request.Request(
         DEEPSEEK_URL,
         data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
