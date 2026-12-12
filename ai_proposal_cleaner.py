@@ -394,36 +394,6 @@ def call_deepseek_with_retry(
             time.sleep(wait_seconds)
 
 
-def count_marker_lines(text: str, markers: tuple[str, ...], line_start_only: bool) -> int:
-    count = 0
-    for line in text.splitlines():
-        stripped = line.lstrip()
-        if line_start_only:
-            if stripped.startswith(markers):
-                count += 1
-        elif any(marker in stripped for marker in markers):
-            count += 1
-    return count
-
-
-def validate_required_markers(
-    raw_text: str,
-    cleaned_text: str,
-    markers: tuple[str, ...],
-    section_name: str,
-) -> str | None:
-    raw_count = count_marker_lines(raw_text, markers, line_start_only=True)
-    cleaned_count = count_marker_lines(cleaned_text, markers, line_start_only=False)
-    if cleaned_count < raw_count:
-        marker_text = ", ".join(markers)
-        marker_label = "필수 주석" if markers == ("※",) else "필수 유의사항 항목"
-        return (
-            f"{section_name} 정리 결과에서 {marker_label} 표식({marker_text})이 누락되었습니다. "
-            f"원문 {raw_count}개, 결과 {cleaned_count}개입니다."
-        )
-    return None
-
-
 def remove_page_markers(text: str) -> str:
     cleaned_lines: list[str] = []
     for raw_line in text.splitlines():
@@ -435,69 +405,6 @@ def remove_page_markers(text: str) -> str:
         if line:
             cleaned_lines.append(line)
     return "\n".join(cleaned_lines) + "\n"
-
-
-def is_retry_split_boundary(line: str) -> bool:
-    stripped = line.strip()
-    if not stripped or stripped.startswith(("※", "○", "①", "②", "③", "④", "⑤", "⑥")):
-        return False
-    if stripped in {"급부명", "지급사유", "지급금액"}:
-        return False
-    if "이 특약" in stripped or "특약의" in stripped:
-        return False
-    if "특약" in stripped and len(stripped) <= 90 and ("_" in stripped or "갱신" in stripped or stripped.endswith("특약")):
-        return True
-    if stripped.endswith("주계약") and len(stripped) <= 90:
-        return True
-    return False
-
-
-def split_raw_text_for_retry(
-    raw_text: str,
-    max_chars: int = 3200,
-    marker_boundaries: tuple[str, ...] = (),
-) -> list[str]:
-    parts: list[str] = []
-    current: list[str] = []
-    current_len = 0
-    current_marker_count = 0
-
-    for line in raw_text.splitlines():
-        stripped = line.lstrip()
-        line_len = len(line) + 1
-        is_marker_boundary = bool(marker_boundaries and stripped.startswith(marker_boundaries))
-        should_split = current and (
-            current_len + line_len > max_chars or (current_len >= 350 and is_retry_split_boundary(line))
-            or (is_marker_boundary and current_marker_count >= 3)
-        )
-        if should_split:
-            parts.append("\n".join(current).strip() + "\n")
-            current = []
-            current_len = 0
-            current_marker_count = 0
-        current.append(line)
-        current_len += line_len
-        if marker_boundaries and stripped.startswith(marker_boundaries):
-            current_marker_count += 1
-
-    if current:
-        parts.append("\n".join(current).strip() + "\n")
-    return [part for part in parts if part.strip()]
-
-
-def call_deepseek_validated(
-    raw_text: str,
-    prompt_builder,
-    api_key: str,
-    model: str,
-    timeout: int,
-    retries: int,
-    required_markers: tuple[str, ...],
-    section_name: str,
-) -> str:
-    cleaned = call_deepseek_with_retry(prompt_builder(raw_text), api_key, model, timeout, retries)
-    validate_required_markers(raw_text, cleaned, required_markers, section_name)
-    return cleaned
 
 
 def split_for_ai(pages: list[PageText], max_chars: int) -> list[str]:
@@ -554,7 +461,6 @@ def process_pdf(pdf_path: Path, output_dir: Path, args: argparse.Namespace, api_
         raise SystemExit("DeepSeek API 키가 없습니다. .env 파일의 DEEPSEEK_API_KEY 또는 --api-key를 사용하세요.")
 
     ai_outputs: list[str] = []
-    marker_warnings: list[str] = []
     raw_chunks = split_for_ai(pages, args.max_chars)
     if args.limit_chunks:
         raw_chunks = raw_chunks[: args.limit_chunks]
@@ -567,41 +473,22 @@ def process_pdf(pdf_path: Path, output_dir: Path, args: argparse.Namespace, api_
         if cleaned_chunk_path.exists() and cleaned_chunk_path.stat().st_size > 0 and not args.no_resume:
             print(f"[{pdf_path.name}] 기존 청크 사용: {index}/{len(raw_chunks)}", flush=True)
             result = cleaned_chunk_path.read_text(encoding="utf-8").strip()
-            warning = validate_required_markers(chunk, result, ("※",), "보장내용")
-            if warning:
-                marker_warnings.append(f"보장내용 청크 {index}: {warning}")
             ai_outputs.append(result)
             continue
 
         print(f"[{pdf_path.name}] DeepSeek 정리 중: {index}/{len(raw_chunks)}", flush=True)
-        result = call_deepseek_validated(
-            chunk,
-            build_prompt,
-            api_key,
-            args.model,
-            args.timeout,
-            args.retries,
-            ("※",),
-            "보장내용",
-        )
-        warning = validate_required_markers(chunk, result, ("※",), "보장내용")
-        if warning:
-            marker_warnings.append(f"보장내용 청크 {index}: {warning}")
+        result = call_deepseek_with_retry(build_prompt(chunk), api_key, args.model, args.timeout, args.retries)
         ai_outputs.append(result)
         write_text(cleaned_chunk_path, result + "\n")
         time.sleep(0.2)
 
     cleaned = remove_page_markers("\n\n".join(ai_outputs).strip() + "\n")
     write_text(output_dir / "ai_winmerge.md", cleaned)
-    if marker_warnings:
-        write_text(output_dir / "marker_warnings.md", "\n".join(f"- {warning}" for warning in marker_warnings) + "\n")
 
     print(f"[{pdf_path.name}] pages: {len(pages)}")
     print(f"[{pdf_path.name}] chunks: {len(raw_chunks)}")
     print(f"[{pdf_path.name}] raw: {output_dir / 'raw_coverage.md'}")
     print(f"[{pdf_path.name}] cleaned: {output_dir / 'ai_winmerge.md'}")
-    if marker_warnings:
-        print(f"[{pdf_path.name}] marker warnings: {output_dir / 'marker_warnings.md'}")
 
 
 def main() -> None:
