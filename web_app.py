@@ -65,13 +65,13 @@ def process_upload(upload, api_key, raw_only):
         stem = result_file_stem(Path(upload.name.replace("\\", "/")).name)[:70]
         data = raw_csv(result) if raw_only else result["csv"].read_bytes()
         filename = stem + ("_raw.csv" if raw_only else ".csv")
-        return upload.name, result["warnings"], {filename: data}
+        return upload.name, [], {filename: data}
 
 
 def main():
     st.set_page_config(page_title=APP_TITLE, layout="centered")
     st.title("보험 제안서·설명서 검수")
-    st.caption("웹앱 v1.4")
+    st.caption("웹앱 v1.5")
     st.caption("비식별 테스트용 · PDF는 서버에 업로드되며 AI 정리 시 추출 문구가 DeepSeek로 전송됩니다.")
     api_key = os.getenv("DEEPSEEK_API_KEY", "").strip()
     if not api_key:
@@ -106,13 +106,11 @@ def main():
         if st.button("결과 지우기"):
             del st.session_state.results
             st.rerun()
-    for index, (name, warnings, files) in enumerate(results):
+    for index, (name, errors, files) in enumerate(results):
         st.text(name)
         if not files:
-            st.error(warnings[0] if warnings else "생성된 파일이 없습니다.")
+            st.error(errors[0] if errors else "생성된 파일이 없습니다.")
             continue
-        for warning in warnings:
-            st.warning(warning)
         for filename, data in files.items():
             if filename.endswith(".csv"):
                 st.download_button("CSV 다운로드", data, filename, "text/csv", key=f"download_{index}")
