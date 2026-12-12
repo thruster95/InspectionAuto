@@ -1,3 +1,5 @@
+import csv
+import io
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -40,6 +42,17 @@ def error_message(exc):
     return f"처리 실패 · 진단 코드 {type(exc).__name__}/{location}"
 
 
+def raw_csv(result):
+    output = io.StringIO()
+    writer = csv.writer(output)
+    writer.writerow(["line_type", "text"])
+    for key, label in [("raw", "보장내용"), ("payment_note_raw", "보험금지급유의사항")]:
+        if result.get(key):
+            for line in result[key].read_text(encoding="utf-8").splitlines():
+                writer.writerow([label, line] if line else ["", ""])
+    return output.getvalue().encode("utf-8-sig")
+
+
 def process_upload(upload, api_key, raw_only):
     args = build_args(raw_only, 5000, 240, 5, True, MODEL)
     with TemporaryDirectory() as directory:
@@ -50,20 +63,15 @@ def process_upload(upload, api_key, raw_only):
         if not result["pages"] and not result["payment_note_pages"]:
             raise ValueError("검수 구간 없음")
         stem = result_file_stem(Path(upload.name.replace("\\", "/")).name)[:70]
-        files = {}
-        for key, suffix in [
-            ("cleaned", ".md"), ("csv", ".csv"), ("warnings_path", "_warnings.md"),
-            ("raw", "_raw_coverage.md"), ("payment_note_raw", "_raw_payment_notes.md"),
-        ]:
-            if result.get(key):
-                files[stem + suffix] = result[key].read_bytes()
-        return upload.name, result["warnings"], files
+        data = raw_csv(result) if raw_only else result["csv"].read_bytes()
+        filename = stem + ("_raw.csv" if raw_only else ".csv")
+        return upload.name, result["warnings"], {filename: data}
 
 
 def main():
     st.set_page_config(page_title=APP_TITLE, layout="centered")
     st.title("보험 제안서·설명서 검수")
-    st.caption("웹앱 v1.3")
+    st.caption("웹앱 v1.4")
     st.caption("비식별 테스트용 · PDF는 서버에 업로드되며 AI 정리 시 추출 문구가 DeepSeek로 전송됩니다.")
     api_key = os.getenv("DEEPSEEK_API_KEY", "").strip()
     if not api_key:
@@ -105,9 +113,9 @@ def main():
             continue
         for warning in warnings:
             st.warning(warning)
-        for number, (filename, data) in enumerate(files.items()):
-            mime = "text/csv" if filename.endswith(".csv") else "text/markdown"
-            st.download_button(filename, data, filename, mime, key=f"download_{index}_{number}")
+        for filename, data in files.items():
+            if filename.endswith(".csv"):
+                st.download_button("CSV 다운로드", data, filename, "text/csv", key=f"download_{index}")
 
 
 if __name__ == "__main__":
