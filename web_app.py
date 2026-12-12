@@ -41,7 +41,7 @@ def error_message(exc):
 
 
 def process_upload(upload, api_key, raw_only):
-    args = build_args(raw_only, 5000, 120, 5, True, MODEL)
+    args = build_args(raw_only, 5000, 240, 5, True, MODEL)
     with TemporaryDirectory() as directory:
         root = Path(directory)
         pdf = root / "source.pdf"
@@ -63,6 +63,7 @@ def process_upload(upload, api_key, raw_only):
 def main():
     st.set_page_config(page_title=APP_TITLE, layout="centered")
     st.title("보험 제안서·설명서 검수")
+    st.caption("웹앱 v1.3")
     st.caption("비식별 테스트용 · PDF는 서버에 업로드되며 AI 정리 시 추출 문구가 DeepSeek로 전송됩니다.")
     api_key = os.getenv("DEEPSEEK_API_KEY", "").strip()
     if not api_key:
@@ -107,7 +108,6 @@ def main():
         for number, (filename, data) in enumerate(files.items()):
             mime = "text/csv" if filename.endswith(".csv") else "text/markdown"
             st.download_button(filename, data, filename, mime, key=f"download_{index}_{number}")
-    st.caption("웹앱 v1.2")
 
 
 if __name__ == "__main__":
